@@ -1,0 +1,105 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: Track 4 AI quality
+    folder: Track 4
+    interval: 1m
+    rules:
+      - uid: track4-silent-failure
+        title: Silent HTTP 200 failures
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              expr: sum(rate(customer_support_quality_events_total{quality="silent_failure"}[5m]))
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              expression: A
+              conditions:
+                - evaluator: {params: [0], type: gt}
+                  operator: {type: and}
+                  query: {params: [A]}
+        annotations:
+          summary: "HTTP 200 responses contain empty/silent answers"
+          description: "Check Tempo for customer_support traces and Loki for correlated logs."
+      - uid: track4-poor-retrieval
+        title: Poor retrieval
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              expr: sum(rate(customer_support_quality_events_total{quality="poor_retrieval"}[5m]))
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              expression: A
+              conditions:
+                - evaluator: {params: [0], type: gt}
+                  operator: {type: and}
+                  query: {params: [A]}
+        annotations:
+          summary: "Poor or irrelevant retrieval detected"
+      - uid: track4-mcp-retries
+        title: MCP retry loop
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              expr: sum(rate(customer_support_quality_events_total{quality="mcp_retry_loop"}[5m]))
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              expression: A
+              conditions:
+                - evaluator: {params: [0], type: gt}
+                  operator: {type: and}
+                  query: {params: [A]}
+        annotations:
+          summary: "Runaway MCP retry loop detected"
+      - uid: track4-v2-regression
+        title: v2 prompt regression
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 900, to: 0}
+            model:
+              expr: histogram_quantile(0.95, sum by (le)(rate(gen_ai_client_ttft_milliseconds_bucket{prompt_version="v2"}[10m])))
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: classic_conditions
+              expression: A
+              conditions:
+                - evaluator: {params: [300], type: gt}
+                  operator: {type: and}
+                  query: {params: [A]}
+        annotations:
+          summary: "v2 TTFT p95 exceeds 300 ms"

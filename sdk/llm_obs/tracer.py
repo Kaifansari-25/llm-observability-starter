@@ -10,6 +10,9 @@ from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
 
 def _shutdown_provider(provider: TracerProvider) -> None:
@@ -37,6 +40,21 @@ def configure(
 
     trace.set_tracer_provider(provider)
     atexit.register(_shutdown_provider, provider)
+
+    # Metrics follow the same OTLP endpoint and are exported periodically.
+    metric_exporter = OTLPMetricExporter(endpoint=otlp_endpoint, insecure=True)
+    metric_reader = PeriodicExportingMetricReader(
+        metric_exporter,
+        export_interval_millis=5000,
+    )
+    meter_provider = MeterProvider(
+        resource=resource,
+        metric_readers=[metric_reader],
+    )
+    from opentelemetry import metrics
+
+    metrics.set_meter_provider(meter_provider)
+    atexit.register(meter_provider.shutdown)
 
     return trace.get_tracer(
         "llm_obs",

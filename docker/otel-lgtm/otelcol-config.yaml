@@ -24,14 +24,59 @@ extensions:
 
 processors:
   batch:
+  tail_sampling:
+    decision_wait: 5s
+    num_traces: 50000
+    expected_new_traces_per_sec: 10
+    policies:
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: 2000
+      - name: silent-failures
+        type: boolean_attribute
+        boolean_attribute:
+          key: quality.silent_failure
+          value: true
+      - name: poor-retrieval
+        type: boolean_attribute
+        boolean_attribute:
+          key: quality.poor_retrieval
+          value: true
+      - name: mcp-retries
+        type: boolean_attribute
+        boolean_attribute:
+          key: quality.mcp_retry_loop
+          value: true
+      - name: v2-regression
+        type: string_attribute
+        string_attribute:
+          key: gen_ai.prompt.version
+          values: [v2]
+      - name: healthy-sample
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 10
 
-  # ATTENDEE TODO:
-  # Add a tail_sampling processor here.
-  # Experiment with sampling policies to retain important traces.
-
-  # ATTENDEE TODO:
-  # Add PII redaction processors here.
-  # Protect sensitive information in trace and log attributes.
+  transform/pii:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - replace_pattern(attributes["gen_ai.prompt"], "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
+          - replace_pattern(attributes["gen_ai.prompt"], "(?<!\\d)(?:\\+?91[-.\\s]?)?[6-9]\\d{9}(?!\\d)", "[REDACTED_PHONE]")
+          - replace_pattern(attributes["gen_ai.prompt"], "\\b[A-Za-Z]{5}[0-9]{4}[A-Za-Z]\\b", "[REDACTED_PAN]")
+          - replace_pattern(attributes["retrieval.query"], "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
+    log_statements:
+      - context: log
+        statements:
+          - replace_pattern(body, "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
+          - replace_pattern(body, "(?<!\\d)(?:\\+?91[-.\\s]?)?[6-9]\\d{9}(?!\\d)", "[REDACTED_PHONE]")
+          - replace_pattern(body, "\\b[A-Za-Z]{5}[0-9]{4}[A-Za-Z]\\b", "[REDACTED_PAN]")
 
 exporters:
   otlp_http/metrics:
@@ -71,7 +116,7 @@ service:
     # tail_sampling processor before batch.
     traces:
       receivers: [otlp]
-      processors: [batch]
+        processors: [transform/pii, tail_sampling, batch]
       exporters: [otlp_http/traces]
 
     metrics:
@@ -79,12 +124,9 @@ service:
       processors: [batch]
       exporters: [otlp_http/metrics]
 
-    # ATTENDEE TODO:
-    # Add a PII redaction processor before batch.
-    # Consider sensitive fields such as email, phone and PAN.
     logs:
       receivers: [otlp]
-      processors: [batch]
+      processors: [transform/pii, batch]
       exporters: [otlp_http/logs]
 
     profiles:

@@ -12,8 +12,11 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from opentelemetry import trace
-from llm_obs import configure
+from opentelemetry import metrics, trace
+from opentelemetry.context import attach, detach
+from opentelemetry.propagate import inject
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from llm_obs import configure, redact_pii
 
 from .mcp_tools import router as mcp_router
 
@@ -29,6 +32,60 @@ OTLP_ENDPOINT = os.getenv("OTLP_ENDPOINT", "http://localhost:4317")
 ACTIVE_CHAOS_PROFILE: str | None = None
 
 tracer = trace.get_tracer("customer-support-demo")
+
+meter = metrics.get_meter("customer-support-demo")
+request_counter = meter.create_counter(
+    "customer_support.requests",
+    description="Customer support requests",
+)
+request_duration = meter.create_histogram(
+    "customer_support.request.duration",
+    unit="ms",
+)
+ttft_histogram = meter.create_histogram(
+    "gen_ai.client.ttft",
+    unit="ms",
+)
+token_counter = meter.create_counter(
+    "gen_ai.client.token.usage",
+)
+cost_histogram = meter.create_histogram(
+    "gen_ai.client.cost",
+    unit="USD",
+)
+cost_inr_histogram = meter.create_histogram(
+    "gen_ai.client.cost.inr",
+    unit="INR",
+)
+quality_counter = meter.create_counter(
+    "customer_support.quality_events",
+)
+mcp_calls = meter.create_counter("mcp.client.calls")
+
+
+def request_context(traceparent: str | None):
+    if not traceparent:
+        return None
+    context = TraceContextTextMapPropagator().extract(
+        carrier={"traceparent": traceparent}
+    )
+    return context
+
+
+def record_request(route: str, prompt_version: str, status_code: int,
+                   duration_ms: float, result: dict[str, Any]) -> None:
+    labels = {"route": route, "prompt_version": prompt_version}
+    request_counter.add(1, {**labels, "status_code": str(status_code)})
+    request_duration.record(duration_ms, labels)
+    ttft = result.get("ttft_ms")
+    if ttft is not None:
+        ttft_histogram.record(float(ttft), labels)
+    tokens = result.get("tokens", 0)
+    if tokens:
+        token_counter.add(int(tokens), {**labels, "token.type": "total"})
+    cost_usd = float(tokens) * 0.00000015
+    cost_histogram.record(cost_usd, labels)
+    cost_inr_histogram.record(cost_usd * 83.0, labels)
 
 
 # ---------------------------------------------------------
@@ -145,39 +202,40 @@ def cosine_similarity(
 
 async def retrieve(question: str) -> list[dict[str, str]]:
     """Retrieve relevant customer-support documents."""
+    with tracer.start_as_current_span("retrieval") as span:
+        span.set_attribute("retrieval.query", redact_pii(question))
+        if ACTIVE_CHAOS_PROFILE == "slow_rag":
+            await asyncio.sleep(2.1)
 
-    # TODO(attendee): Add an OpenTelemetry span around retrieval.
-    # TODO(attendee): Record retrieval duration and result count.
-
-    if ACTIVE_CHAOS_PROFILE == "slow_rag":
-        await asyncio.sleep(2.1)
-
-    if ACTIVE_CHAOS_PROFILE == "poor_retrieval":
-        return [
-            {
+        if ACTIVE_CHAOS_PROFILE == "poor_retrieval":
+            documents = [{
                 "id": "irrelevant-document",
                 "title": "Unrelated Information",
                 "content": "The weather forecast is sunny today.",
-            }
-        ]
+            }]
+        else:
+            question_vector = fake_embedding(question)
+            scored_documents = []
 
-    question_vector = fake_embedding(question)
-    scored_documents = []
+            for document in KNOWLEDGE_BASE:
+                document_text = f"{document['title']} {document['content']}"
+                document_vector = fake_embedding(document_text)
+                score = cosine_similarity(question_vector, document_vector)
+                scored_documents.append((score, document))
 
-    for document in KNOWLEDGE_BASE:
-        document_text = f"{document['title']} {document['content']}"
-        document_vector = fake_embedding(document_text)
+            scored_documents.sort(key=lambda item: item[0], reverse=True)
+            documents = [
+                document
+                for score, document in scored_documents[:2]
+                if score > 0
+            ]
 
-        score = cosine_similarity(question_vector, document_vector)
-        scored_documents.append((score, document))
-
-    scored_documents.sort(key=lambda item: item[0], reverse=True)
-
-    return [
-        document
-        for score, document in scored_documents[:2]
-        if score > 0
-    ]
+        span.set_attribute("retrieval.documents.count", len(documents))
+        span.set_attribute(
+            "retrieval.quality.poor",
+            any(document["id"] == "irrelevant-document" for document in documents),
+        )
+        return documents
 
 # ---------------------------------------------------------
 # Pipeline stage 2: Construct prompt
@@ -189,32 +247,36 @@ def construct_prompt(
     prompt_version: str = "v1",
 ) -> str:
     """Build the prompt using retrieved knowledge-base content."""
-
-    # TODO(attendee): Add a span around prompt construction.
-    # TODO(attendee): Capture prompt version and prompt length.
-
-    context = "\n".join(
-        f"{document['title']}: {document['content']}"
-        for document in documents
-    )
-
-    if prompt_version == "v2":
-        return (
-            "You are a customer support assistant. "
-            "Answer the customer using the context below. "
-            "Be detailed and repeat relevant information where possible. "
-            "Provide a lengthy explanation.\n\n"
-            f"Context:\n{context}\n\n"
-            f"Customer question: {question}"
+    with tracer.start_as_current_span("prompt.construct") as span:
+        span.set_attribute("gen_ai.prompt.version", prompt_version)
+        context = "\n".join(
+            f"{document['title']}: {document['content']}"
+            for document in documents
         )
 
-    return (
-        "You are a helpful customer support assistant. "
-        "Answer briefly using only the supplied context. "
-        "If the context does not contain the answer, say so.\n\n"
-        f"Context:\n{context}\n\n"
-        f"Customer question: {question}"
-    )
+        if prompt_version == "v2":
+            prompt = (
+                "You are a customer support assistant. "
+                "Answer the customer using the context below. "
+                "Be detailed and repeat relevant information where possible. "
+                "Provide a lengthy explanation.\n\n"
+                f"Context:\n{context}\n\n"
+                f"Customer question: {redact_pii(question)}"
+            )
+        else:
+            prompt = (
+                "You are a helpful customer support assistant. "
+                "Answer briefly using only the supplied context. "
+                "If the context does not contain the answer, say so.\n\n"
+                f"Context:\n{context}\n\n"
+                f"Customer question: {redact_pii(question)}"
+            )
+
+        span.set_attribute("gen_ai.prompt.name", "customer_support")
+        span.set_attribute("gen_ai.prompt.version", prompt_version)
+        span.set_attribute("gen_ai.prompt.length", len(prompt))
+        span.set_attribute("gen_ai.prompt", redact_pii(prompt))
+        return prompt
 
 
 # ---------------------------------------------------------
@@ -228,6 +290,14 @@ async def infer(
     """Generate an answer using mock, Ollama, or OpenAI mode."""
 
     start_time = time.perf_counter()
+    inference_span = tracer.start_span("gen_ai.client.inference")
+    inference_span.set_attribute("gen_ai.operation.name", "chat")
+    inference_span.set_attribute("gen_ai.system", LLM_MODE)
+    inference_span.set_attribute("gen_ai.request.model", (
+        "mock" if LLM_MODE == "mock" else os.getenv("OLLAMA_MODEL", "gpt-4o-mini")
+    ))
+    inference_span.set_attribute("gen_ai.prompt.version", prompt_version)
+    inference_span.set_attribute("gen_ai.prompt", redact_pii(prompt))
 
     
     if LLM_MODE == "mock":
@@ -326,6 +396,13 @@ async def infer(
         )
 
     elapsed_ms = (time.perf_counter() - start_time) * 1000
+    inference_span.set_attribute("gen_ai.usage.input_tokens", max(1, len(prompt.split())))
+    inference_span.set_attribute("gen_ai.usage.output_tokens", token_count)
+    inference_span.set_attribute("gen_ai.response", redact_pii(answer))
+    inference_span.set_attribute("gen_ai.client.ttft", (
+        simulated_ttft_ms if LLM_MODE == "mock" else round(elapsed_ms, 2)
+    ))
+    inference_span.end()
 
     return {
         "answer": answer,
@@ -349,10 +426,6 @@ async def execute_mcp_tool(
     incoming_traceparent: str | None = None,
 ) -> dict[str, Any]:
     """Call the local MCP-style HTTP tool router."""
-
-    # TODO(attendee): Propagate traceparent across this HTTP boundary.
-    # TODO(attendee): Add a span for the outbound MCP tool call.
-
     allowed_tools = {
         "lookup_policy",
         "lookup_pricing",
@@ -363,17 +436,26 @@ async def execute_mcp_tool(
         raise HTTPException(status_code=400, detail="Unknown MCP tool")
 
     url = f"{MCP_BASE_URL}/mcp/tools/{tool_name}"
+    with tracer.start_as_current_span(
+        "mcp.tool.call",
+        kind=trace.SpanKind.CLIENT,
+    ) as span:
+        span.set_attribute("mcp.tool.name", tool_name)
+        headers: dict[str, str] = {}
+        inject(headers)
+        mcp_calls.add(1, {"tool": tool_name})
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(url, json=payload, headers=headers)
 
-    async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.post(url, json=payload)
+        span.set_attribute("http.response.status_code", response.status_code)
+        if response.is_error:
+            span.set_status(trace.Status(trace.StatusCode.ERROR))
+            raise HTTPException(
+                status_code=response.status_code,
+                detail="MCP tool request failed",
+            )
 
-    if response.is_error:
-        raise HTTPException(
-            status_code=response.status_code,
-            detail="MCP tool request failed",
-        )
-
-    return response.json()
+        return response.json()
 
 
 # ---------------------------------------------------------
@@ -418,7 +500,10 @@ async def health():
 # ---------------------------------------------------------
 
 @app.post("/ask")
-async def ask(request: AskRequest):
+async def ask(
+    request: AskRequest,
+    traceparent: str | None = Header(default=None),
+):
     """Basic customer-support question endpoint."""
 
     if ACTIVE_CHAOS_PROFILE == "rate_limit":
@@ -429,8 +514,9 @@ async def ask(request: AskRequest):
         else request.prompt_version
     )
 
-    # This is intentionally the only endpoint with a starter span.
-    with tracer.start_as_current_span("customer_support.ask") as span:
+    started = time.perf_counter()
+    ctx = request_context(traceparent)
+    with tracer.start_as_current_span("customer_support.ask", context=ctx) as span:
         span.set_attribute("http.route", "/ask")
         span.set_attribute("prompt.version", effective_prompt_version)
 
@@ -452,11 +538,24 @@ async def ask(request: AskRequest):
                 "Your request has been processed. Please contact support."
             )
 
-        return {
+        response = {
             **result,
             "retrieved_documents": len(documents),
             "prompt_version": effective_prompt_version,
         }
+        span.set_attribute("gen_ai.prompt.version", effective_prompt_version)
+        span.set_attribute("gen_ai.response", redact_pii(str(response.get("answer", ""))))
+        record_request(
+            "/ask", effective_prompt_version, 200,
+            (time.perf_counter() - started) * 1000, response,
+        )
+        if not str(response.get("answer", "")).strip():
+            span.set_attribute("quality.silent_failure", True)
+            quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
+        if any(document["id"] == "irrelevant-document" for document in documents):
+            span.set_attribute("quality.poor_retrieval", True)
+            quality_counter.add(1, {"quality": "poor_retrieval", "prompt_version": effective_prompt_version})
+        return response
 
 
 # ---------------------------------------------------------
@@ -464,7 +563,10 @@ async def ask(request: AskRequest):
 # ---------------------------------------------------------
 
 @app.post("/rag")
-async def rag(request: AskRequest):
+async def rag(
+    request: AskRequest,
+    traceparent: str | None = Header(default=None),
+):
     if ACTIVE_CHAOS_PROFILE == "rate_limit":
         raise HTTPException(status_code=429, detail="Simulated rate limit")
 
@@ -473,30 +575,33 @@ async def rag(request: AskRequest):
         else request.prompt_version
     )
 
-    # TODO(attendee): Instrument retrieval and prompt construction.
-    documents = await retrieve(request.question)
+    started = time.perf_counter()
+    ctx = request_context(traceparent)
+    with tracer.start_as_current_span("customer_support.rag", context=ctx) as span:
+        documents = await retrieve(request.question)
+        prompt = construct_prompt(request.question, documents, effective_prompt_version)
+        result = await infer(prompt, effective_prompt_version)
 
-    prompt = construct_prompt(
-        request.question,
-        documents,
-        effective_prompt_version,
-    )
+        if ACTIVE_CHAOS_PROFILE == "v2_regression":
+            result["answer"] = "Your request has been processed. Please contact support."
+        if ACTIVE_CHAOS_PROFILE == "silent_bad":
+            result["answer"] = ""
 
-    result = await infer(prompt, effective_prompt_version)
-
-    if ACTIVE_CHAOS_PROFILE == "v2_regression":
-        result["answer"] = (
-            "Your request has been processed. Please contact support."
-        )
-
-    if ACTIVE_CHAOS_PROFILE == "silent_bad":
-        result["answer"] = ""
-
-    return {
-        **result,
-        "sources": [document["id"] for document in documents],
-        "prompt_version": effective_prompt_version,
-    }
+        response = {
+            **result,
+            "sources": [document["id"] for document in documents],
+            "prompt_version": effective_prompt_version,
+        }
+        span.set_attribute("gen_ai.response", redact_pii(str(response.get("answer", ""))))
+        record_request("/rag", effective_prompt_version, 200,
+                       (time.perf_counter() - started) * 1000, response)
+        if not str(response.get("answer", "")).strip():
+            span.set_attribute("quality.silent_failure", True)
+            quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
+        if any(document["id"] == "irrelevant-document" for document in documents):
+            span.set_attribute("quality.poor_retrieval", True)
+            quality_counter.add(1, {"quality": "poor_retrieval", "prompt_version": effective_prompt_version})
+        return response
 # ---------------------------------------------------------
 # Agent endpoint
 # ---------------------------------------------------------
@@ -514,61 +619,64 @@ async def agent(
         else request.prompt_version
     )
 
-    # TODO(attendee): Instrument the agent pipeline.
-    documents = await retrieve(request.question)
+    started = time.perf_counter()
+    ctx = request_context(traceparent)
+    with tracer.start_as_current_span("customer_support.agent", context=ctx) as span:
+        documents = await retrieve(request.question)
+        prompt = construct_prompt(request.question, documents, effective_prompt_version)
+        result = await infer(prompt, effective_prompt_version)
 
-    prompt = construct_prompt(
-        request.question,
-        documents,
-        effective_prompt_version,
-    )
+        question_lower = request.question.lower()
 
-    result = await infer(prompt, effective_prompt_version)
+        if "price" in question_lower or "pricing" in question_lower:
+            tool_name = "lookup_pricing"
+            tool_payload = {"tier": "pro"}
+        elif "ticket" in question_lower or "escalat" in question_lower:
+            tool_name = "create_ticket"
+            tool_payload = {
+                "customer_email": request.customer_email or request.email,
+                "issue": request.issue,
+                "priority": "normal",
+            }
+        else:
+            tool_name = "lookup_policy"
+            tool_payload = {"topic": request.question}
 
-    question_lower = request.question.lower()
+        tool_result = None
 
-    if "price" in question_lower or "pricing" in question_lower:
-        tool_name = "lookup_pricing"
-        tool_payload = {"tier": "pro"}
-    elif "ticket" in question_lower or "escalat" in question_lower:
-        tool_name = "create_ticket"
-        tool_payload = {
-            "customer_email": request.customer_email or request.email,
-            "issue": request.issue,
-            "priority": "normal",
+        retry_count = 3 if ACTIVE_CHAOS_PROFILE == "mcp_retry_loop" else 1
+
+        for _ in range(retry_count):
+            tool_result = await execute_mcp_tool(
+                tool_name,
+                tool_payload,
+                incoming_traceparent=traceparent,
+            )
+
+        if ACTIVE_CHAOS_PROFILE == "v2_regression":
+            result["answer"] = "Your request has been processed. Please contact support."
+
+        if ACTIVE_CHAOS_PROFILE == "silent_bad":
+            result["answer"] = ""
+
+        response = {
+            **result,
+            "tool_name": tool_name,
+            "tool_result": tool_result,
+            "mcp_calls": retry_count,
+            "prompt_version": effective_prompt_version,
         }
-    else:
-        tool_name = "lookup_policy"
-        tool_payload = {"topic": request.question}
-
-    tool_result = None
-
-    retry_count = (
-        3 if ACTIVE_CHAOS_PROFILE == "mcp_retry_loop" else 1
-    )
-
-    for _ in range(retry_count):
-        tool_result = await execute_mcp_tool(
-            tool_name,
-            tool_payload,
-            incoming_traceparent=traceparent,
-        )
-
-    if ACTIVE_CHAOS_PROFILE == "v2_regression":
-        result["answer"] = (
-            "Your request has been processed. Please contact support."
-        )
-
-    if ACTIVE_CHAOS_PROFILE == "silent_bad":
-        result["answer"] = ""
-
-    return {
-        **result,
-        "tool_name": tool_name,
-        "tool_result": tool_result,
-        "mcp_calls": retry_count,
-        "prompt_version": effective_prompt_version,
-    }
+        span.set_attribute("mcp.calls", retry_count)
+        span.set_attribute("gen_ai.response", redact_pii(str(response.get("answer", ""))))
+        record_request("/agent", effective_prompt_version, 200,
+                       (time.perf_counter() - started) * 1000, response)
+        if retry_count > 1:
+            quality_counter.add(1, {"quality": "mcp_retry_loop", "prompt_version": effective_prompt_version})
+            span.set_attribute("quality.mcp_retry_loop", True)
+        if not str(response.get("answer", "")).strip():
+            span.set_attribute("quality.silent_failure", True)
+            quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
+        return response
 
 
 # ---------------------------------------------------------

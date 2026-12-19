@@ -7,8 +7,12 @@ them over HTTP so attendees can implement traceparent propagation.
 import uuid
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
+from opentelemetry import trace
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+tracer = trace.get_tracer("customer-support-mcp")
 
 router = APIRouter(prefix="/mcp/tools", tags=["MCP Tools"])
 
@@ -80,46 +84,59 @@ class TicketRequest(BaseModel):
 
 
 @router.post("/lookup_policy")
-async def lookup_policy(request: PolicyRequest) -> dict[str, Any]:
+async def lookup_policy(
+    request: PolicyRequest,
+    traceparent: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Look up a Customer Support policy."""
-    topic = request.topic.lower().strip()
-
-    for key, policy in POLICIES.items():
-        if key in topic or topic in key:
-            return {"found": True, **policy}
-
-    return {
-        "found": False,
-        "message": "No matching policy was found.",
-    }
+    context = TraceContextTextMapPropagator().extract(
+        carrier={"traceparent": traceparent} if traceparent else {}
+    )
+    with tracer.start_as_current_span("mcp.lookup_policy", context=context):
+        topic = request.topic.lower().strip()
+        for key, policy in POLICIES.items():
+            if key in topic or topic in key:
+                return {"found": True, **policy}
+        return {"found": False, "message": "No matching policy was found."}
 
 
 @router.post("/lookup_pricing")
-async def lookup_pricing(request: PricingRequest) -> dict[str, Any]:
+async def lookup_pricing(
+    request: PricingRequest,
+    traceparent: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Look up a subscription plan."""
-    tier = request.tier.lower().strip()
-    pricing = PRICING.get(tier)
-
-    if not pricing:
-        return {
-            "found": False,
-            "message": "Pricing tier not found.",
-            "available_tiers": list(PRICING.keys()),
-        }
-
-    return {"found": True, **pricing}
+    context = TraceContextTextMapPropagator().extract(
+        carrier={"traceparent": traceparent} if traceparent else {}
+    )
+    with tracer.start_as_current_span("mcp.lookup_pricing", context=context):
+        tier = request.tier.lower().strip()
+        pricing = PRICING.get(tier)
+        if not pricing:
+            return {
+                "found": False,
+                "message": "Pricing tier not found.",
+                "available_tiers": list(PRICING.keys()),
+            }
+        return {"found": True, **pricing}
 
 
 @router.post("/create_ticket")
-async def create_ticket(request: TicketRequest) -> dict[str, Any]:
+async def create_ticket(
+    request: TicketRequest,
+    traceparent: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Create a simulated support ticket."""
-
-    return {
-        "created": True,
-        "ticket_id": f"TKT-{uuid.uuid4().hex[:8].upper()}",
-        "customer_email": request.customer_email,
-        "issue": request.issue,
-        "priority": request.priority,
-        "status": "open",
-        "message": "Your support ticket has been created.",
-    }
+    context = TraceContextTextMapPropagator().extract(
+        carrier={"traceparent": traceparent} if traceparent else {}
+    )
+    with tracer.start_as_current_span("mcp.create_ticket", context=context):
+        return {
+            "created": True,
+            "ticket_id": f"TKT-{uuid.uuid4().hex[:8].upper()}",
+            "customer_email": request.customer_email,
+            "issue": request.issue,
+            "priority": request.priority,
+            "status": "open",
+            "message": "Your support ticket has been created.",
+        }

@@ -109,7 +109,12 @@ Teams are expected to configure `mcp-grafana` to connect to their local Grafana 
 http://localhost:3000
 ```
 
-Make sure the Grafana stack is running before configuring the MCP server. Follow the official [Grafana MCP documentation](https://github.com/grafana/mcp-grafana) for installation, authentication, and client configuration.
+Make sure the Grafana stack is running before configuring the MCP server. A
+local Grafana service account/API token should be supplied to the official
+`mcp/grafana` MCP process; configure its Grafana URL as
+`http://localhost:3000` (or `http://otel-lgtm:3000` from another container).
+Follow the official [Grafana MCP documentation](https://github.com/grafana/mcp-grafana)
+for the current binary/container flags and client configuration.
 
 ## Configuration
 

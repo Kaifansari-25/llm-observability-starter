@@ -1,0 +1,19 @@
+{
+  "annotations":{"list":[]},
+  "editable":true,
+  "graphTooltip":1,
+  "panels":[
+    {"type":"timeseries","title":"Request rate","gridPos":{"h":8,"w":8,"y":0,"x":0},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum by (route) (rate(customer_support_requests_total[5m]))","refId":"A"}]},
+    {"type":"timeseries","title":"Error rate","gridPos":{"h":8,"w":8,"y":0,"x":8},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum(rate(customer_support_requests_total{status_code!=\"200\"}[5m]))","refId":"A"}]},
+    {"type":"timeseries","title":"Request p95 latency","gridPos":{"h":8,"w":8,"y":0,"x":16},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"histogram_quantile(0.95, sum by (le)(rate(customer_support_request_duration_milliseconds_bucket[5m])))","refId":"A"}]},
+    {"type":"timeseries","title":"TTFT by prompt version","gridPos":{"h":8,"w":12,"y":8,"x":0},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"histogram_quantile(0.95, sum by (le,prompt_version)(rate(gen_ai_client_ttft_milliseconds_bucket[5m])))","legendFormat":"{{prompt_version}}","refId":"A"}]},
+    {"type":"timeseries","title":"Token usage","gridPos":{"h":8,"w":12,"y":8,"x":12},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum by (prompt_version)(rate(gen_ai_client_token_usage_total[5m]))","legendFormat":"{{prompt_version}}","refId":"A"}]},
+    {"type":"timeseries","title":"Estimated cost (USD)","gridPos":{"h":8,"w":12,"y":16,"x":0},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum by (prompt_version)(rate(gen_ai_client_cost_USD_total[5m]))","legendFormat":"{{prompt_version}}","refId":"A"}]},
+    {"type":"timeseries","title":"Estimated cost (INR)","gridPos":{"h":8,"w":12,"y":16,"x":12},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum by (prompt_version)(rate(gen_ai_client_cost_inr_INR_total[5m]))","legendFormat":"{{prompt_version}}","refId":"A"}]},
+    {"type":"timeseries","title":"Quality events","gridPos":{"h":8,"w":24,"y":24,"x":0},"datasource":{"type":"prometheus","uid":"prometheus"},"targets":[{"expr":"sum by (quality)(rate(customer_support_quality_events_total[5m]))","legendFormat":"{{quality}}","refId":"A"}]}
+  ],
+  "schemaVersion":39,
+  "title":"Track 4 - LLM Observability",
+  "uid":"track4-observability",
+  "version":1
+}

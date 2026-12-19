@@ -14,6 +14,7 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from llm_obs import attributes as attrs
 from llm_obs.pricing import compute_cost
+from llm_obs.redaction import redact_pii
 
 # Storage type: run_id -> (span, otel_context_token, perf_counter_start, model)
 _Entry = tuple[Span, object, float, str | None]
@@ -62,7 +63,10 @@ class LlmObsCallbackHandler(BaseCallbackHandler):
             span.set_attribute(attrs.LLM_OBS_ROUTE, self._route)
 
         if not self._redact and prompts:
-            span.set_attribute(attrs.LLM_OBS_PROMPT, "\n---\n".join(prompts))
+            span.set_attribute(
+                attrs.LLM_OBS_PROMPT,
+                redact_pii("\n---\n".join(prompts)),
+            )
 
         self._active[run_id] = (span, token, time.perf_counter(), model)
 
@@ -113,7 +117,8 @@ class LlmObsCallbackHandler(BaseCallbackHandler):
             ]
             if texts:
                 span.set_attribute(
-                    attrs.LLM_OBS_COMPLETION, "\n---\n".join(texts)
+                    attrs.LLM_OBS_COMPLETION,
+                    redact_pii("\n---\n".join(texts)),
                 )
 
         span.set_status(Status(StatusCode.OK))
@@ -178,7 +183,7 @@ class LlmObsCallbackHandler(BaseCallbackHandler):
         token = otel_context.attach(trace.set_span_in_context(span))
 
         if not self._redact:
-            span.set_attribute("tool.input", input_str[:2000])
+            span.set_attribute("tool.input", redact_pii(input_str[:2000]))
 
         self._active[run_id] = (span, token, time.perf_counter(), None)
 
@@ -187,7 +192,10 @@ class LlmObsCallbackHandler(BaseCallbackHandler):
     ) -> None:
         entry = self._active.get(run_id)
         if entry and not self._redact:
-            entry[0].set_attribute("tool.output", str(output)[:2000])
+            entry[0].set_attribute(
+                "tool.output",
+                redact_pii(str(output)[:2000]),
+            )
         self._ok(run_id)
 
     def on_tool_error(
@@ -223,7 +231,7 @@ class LlmObsCallbackHandler(BaseCallbackHandler):
             if texts:
                 entry[0].set_attribute(
                     attrs.LLM_OBS_RETRIEVED_CONTEXT,
-                    "\n---\n".join(texts)[:4000],
+                    redact_pii("\n---\n".join(texts)[:4000]),
                 )
         except Exception:
             pass
