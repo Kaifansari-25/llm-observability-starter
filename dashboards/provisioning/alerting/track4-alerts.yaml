@@ -22,12 +22,28 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model:
-              type: classic_conditions
-              expression: A
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
               conditions:
                 - evaluator: {params: [0], type: gt}
-                  operator: {type: and}
-                  query: {params: [A]}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
         annotations:
           summary: "HTTP 200 responses contain empty/silent answers"
           description: "Check Tempo for customer_support traces and Loki for correlated logs."
@@ -47,12 +63,28 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model:
-              type: classic_conditions
-              expression: A
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
               conditions:
                 - evaluator: {params: [0], type: gt}
-                  operator: {type: and}
-                  query: {params: [A]}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
         annotations:
           summary: "Poor or irrelevant retrieval detected"
       - uid: track4-mcp-retries
@@ -71,12 +103,28 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model:
-              type: classic_conditions
-              expression: A
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
               conditions:
                 - evaluator: {params: [0], type: gt}
-                  operator: {type: and}
-                  query: {params: [A]}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
         annotations:
           summary: "Runaway MCP retry loop detected"
       - uid: track4-v2-regression
@@ -95,11 +143,27 @@ groups:
           - refId: C
             datasourceUid: __expr__
             model:
-              type: classic_conditions
-              expression: A
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
               conditions:
                 - evaluator: {params: [300], type: gt}
-                  operator: {type: and}
-                  query: {params: [A]}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
         annotations:
           summary: "v2 TTFT p95 exceeds 300 ms"

@@ -13,6 +13,9 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.exporter.otlp.proto.grpc.log_exporter import OTLPLogExporter
+from opentelemetry.sdk.logs import LoggerProvider
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 
 
 def _shutdown_provider(provider: TracerProvider) -> None:
@@ -55,6 +58,15 @@ def configure(
 
     metrics.set_meter_provider(meter_provider)
     atexit.register(meter_provider.shutdown)
+
+    # Export application events to Loki through the collector logs pipeline.
+    log_exporter = OTLPLogExporter(endpoint=otlp_endpoint, insecure=True)
+    log_provider = LoggerProvider(resource=resource)
+    log_provider.add_log_record_processor(BatchLogRecordProcessor(log_exporter))
+    from opentelemetry import logs
+
+    logs.set_logger_provider(log_provider)
+    atexit.register(log_provider.shutdown)
 
     return trace.get_tracer(
         "llm_obs",

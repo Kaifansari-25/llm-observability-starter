@@ -12,7 +12,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from opentelemetry import metrics, trace
+from opentelemetry import logs, metrics, trace
 from opentelemetry.context import attach, detach
 from opentelemetry.propagate import inject
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -32,35 +32,53 @@ OTLP_ENDPOINT = os.getenv("OTLP_ENDPOINT", "http://localhost:4317")
 ACTIVE_CHAOS_PROFILE: str | None = None
 
 tracer = trace.get_tracer("customer-support-demo")
+event_logger = logs.get_logger("customer-support-demo")
 
-meter = metrics.get_meter("customer-support-demo")
-request_counter = meter.create_counter(
-    "customer_support.requests",
-    description="Customer support requests",
-)
-request_duration = meter.create_histogram(
-    "customer_support.request.duration",
-    unit="ms",
-)
-ttft_histogram = meter.create_histogram(
-    "gen_ai.client.ttft",
-    unit="ms",
-)
-token_counter = meter.create_counter(
-    "gen_ai.client.token.usage",
-)
-cost_histogram = meter.create_histogram(
-    "gen_ai.client.cost",
-    unit="USD",
-)
-cost_inr_histogram = meter.create_histogram(
-    "gen_ai.client.cost.inr",
-    unit="INR",
-)
-quality_counter = meter.create_counter(
-    "customer_support.quality_events",
-)
-mcp_calls = meter.create_counter("mcp.client.calls")
+request_counter = None
+request_duration = None
+ttft_histogram = None
+token_counter = None
+cost_histogram = None
+cost_inr_histogram = None
+quality_counter = None
+mcp_calls = None
+
+
+def initialize_metrics() -> None:
+    """Create instruments after the SDK meter provider has been configured."""
+
+    global request_counter, request_duration, ttft_histogram
+    global token_counter, cost_histogram, cost_inr_histogram
+    global quality_counter, mcp_calls
+
+    meter = metrics.get_meter("customer-support-demo")
+    request_counter = meter.create_counter(
+        "customer_support.requests",
+        description="Customer support requests",
+    )
+    request_duration = meter.create_histogram(
+        "customer_support.request.duration",
+        unit="ms",
+    )
+    ttft_histogram = meter.create_histogram(
+        "gen_ai.client.ttft",
+        unit="ms",
+    )
+    token_counter = meter.create_counter(
+        "gen_ai.client.token.usage",
+    )
+    cost_histogram = meter.create_histogram(
+        "gen_ai.client.cost",
+        unit="USD",
+    )
+    cost_inr_histogram = meter.create_histogram(
+        "gen_ai.client.cost.inr",
+        unit="INR",
+    )
+    quality_counter = meter.create_counter(
+        "customer_support.quality_events",
+    )
+    mcp_calls = meter.create_counter("mcp.client.calls")
 
 
 def request_context(traceparent: str | None):
@@ -72,20 +90,66 @@ def request_context(traceparent: str | None):
     return context
 
 
+def _metric_or_none(instrument):
+    return instrument
+
+
 def record_request(route: str, prompt_version: str, status_code: int,
                    duration_ms: float, result: dict[str, Any]) -> None:
     labels = {"route": route, "prompt_version": prompt_version}
-    request_counter.add(1, {**labels, "status_code": str(status_code)})
-    request_duration.record(duration_ms, labels)
+    if request_counter is not None:
+        request_counter.add(1, {**labels, "status_code": str(status_code)})
+    if request_duration is not None:
+        request_duration.record(duration_ms, labels)
     ttft = result.get("ttft_ms")
-    if ttft is not None:
+    if ttft is not None and ttft_histogram is not None:
         ttft_histogram.record(float(ttft), labels)
     tokens = result.get("tokens", 0)
-    if tokens:
+    if tokens and token_counter is not None:
         token_counter.add(int(tokens), {**labels, "token.type": "total"})
     cost_usd = float(tokens) * 0.00000015
-    cost_histogram.record(cost_usd, labels)
-    cost_inr_histogram.record(cost_usd * 83.0, labels)
+    if cost_histogram is not None:
+        cost_histogram.record(cost_usd, labels)
+    if cost_inr_histogram is not None:
+        cost_inr_histogram.record(cost_usd * 83.0, labels)
+    event_logger.emit(
+        body=(
+            f"customer_support_request route={route} "
+            f"prompt_version={prompt_version} status_code={status_code} "
+            f"duration_ms={duration_ms:.2f}"
+        ),
+        attributes={
+            "route": route,
+            "prompt_version": prompt_version,
+            "status_code": str(status_code),
+        },
+    )
+
+
+def emit_error_event(route: str, prompt_version: str, status_code: int,
+                     message: str) -> None:
+    if request_counter is not None:
+        request_counter.add(
+            1,
+            {
+                "route": route,
+                "prompt_version": prompt_version,
+                "status_code": str(status_code),
+            },
+        )
+    event_logger.emit(
+        body=(
+            f"customer_support_error route={route} "
+            f"prompt_version={prompt_version} status_code={status_code} "
+            f"message={redact_pii(message)}"
+        ),
+        attributes={
+            "route": route,
+            "prompt_version": prompt_version,
+            "status_code": str(status_code),
+            "event.type": "error",
+        },
+    )
 
 
 # ---------------------------------------------------------
@@ -443,7 +507,8 @@ async def execute_mcp_tool(
         span.set_attribute("mcp.tool.name", tool_name)
         headers: dict[str, str] = {}
         inject(headers)
-        mcp_calls.add(1, {"tool": tool_name})
+        if mcp_calls is not None:
+            mcp_calls.add(1, {"tool": tool_name})
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(url, json=payload, headers=headers)
 
@@ -469,6 +534,7 @@ async def lifespan(app: FastAPI):
         service_name="customer-support-demo",
         otlp_endpoint=OTLP_ENDPOINT,
     )
+    initialize_metrics()
     yield
 
 
@@ -507,6 +573,7 @@ async def ask(
     """Basic customer-support question endpoint."""
 
     if ACTIVE_CHAOS_PROFILE == "rate_limit":
+        emit_error_event("/ask", request.prompt_version, 429, "Simulated rate limit")
         raise HTTPException(status_code=429, detail="Simulated rate limit")
 
     effective_prompt_version = (
@@ -551,10 +618,14 @@ async def ask(
         )
         if not str(response.get("answer", "")).strip():
             span.set_attribute("quality.silent_failure", True)
-            quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
+            if quality_counter is not None:
+                if quality_counter is not None:
+                    quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
         if any(document["id"] == "irrelevant-document" for document in documents):
             span.set_attribute("quality.poor_retrieval", True)
-            quality_counter.add(1, {"quality": "poor_retrieval", "prompt_version": effective_prompt_version})
+            if quality_counter is not None:
+                if quality_counter is not None:
+                    quality_counter.add(1, {"quality": "poor_retrieval", "prompt_version": effective_prompt_version})
         return response
 
 
@@ -568,6 +639,7 @@ async def rag(
     traceparent: str | None = Header(default=None),
 ):
     if ACTIVE_CHAOS_PROFILE == "rate_limit":
+        emit_error_event("/rag", request.prompt_version, 429, "Simulated rate limit")
         raise HTTPException(status_code=429, detail="Simulated rate limit")
 
     effective_prompt_version = (
@@ -612,6 +684,7 @@ async def agent(
     traceparent: str | None = Header(default=None),
 ):
     if ACTIVE_CHAOS_PROFILE == "rate_limit":
+        emit_error_event("/agent", request.prompt_version, 429, "Simulated rate limit")
         raise HTTPException(status_code=429, detail="Simulated rate limit")
 
     effective_prompt_version = (
@@ -671,11 +744,13 @@ async def agent(
         record_request("/agent", effective_prompt_version, 200,
                        (time.perf_counter() - started) * 1000, response)
         if retry_count > 1:
-            quality_counter.add(1, {"quality": "mcp_retry_loop", "prompt_version": effective_prompt_version})
+            if quality_counter is not None:
+                quality_counter.add(1, {"quality": "mcp_retry_loop", "prompt_version": effective_prompt_version})
             span.set_attribute("quality.mcp_retry_loop", True)
         if not str(response.get("answer", "")).strip():
             span.set_attribute("quality.silent_failure", True)
-            quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
+            if quality_counter is not None:
+                quality_counter.add(1, {"quality": "silent_failure", "prompt_version": effective_prompt_version})
         return response
 
 
