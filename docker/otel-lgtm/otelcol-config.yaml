@@ -67,16 +67,18 @@ processors:
     trace_statements:
       - context: span
         statements:
-          - replace_pattern(attributes["gen_ai.prompt"], "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
-          - replace_pattern(attributes["gen_ai.prompt"], "(?<!\\d)(?:\\+?91[-.\\s]?)?[6-9]\\d{9}(?!\\d)", "[REDACTED_PHONE]")
-          - replace_pattern(attributes["gen_ai.prompt"], "\\b[A-Za-Z]{5}[0-9]{4}[A-Za-Z]\\b", "[REDACTED_PAN]")
-          - replace_pattern(attributes["retrieval.query"], "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
+          - replace_pattern(attributes["gen_ai.prompt"], "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
+          - replace_pattern(attributes["gen_ai.prompt"], "[+]?[9][1][- ]?[6-9][0-9]{9}", "[REDACTED_PHONE]")
+          - replace_pattern(attributes["gen_ai.prompt"], "[6-9][0-9]{9}", "[REDACTED_PHONE]")
+          - replace_pattern(attributes["gen_ai.prompt"], "[A-Za-z]{5}[0-9]{4}[A-Za-z]", "[REDACTED_PAN]")
+          - replace_pattern(attributes["retrieval.query"], "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
     log_statements:
       - context: log
         statements:
-          - replace_pattern(body, "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", "[REDACTED_EMAIL]")
-          - replace_pattern(body, "(?<!\\d)(?:\\+?91[-.\\s]?)?[6-9]\\d{9}(?!\\d)", "[REDACTED_PHONE]")
-          - replace_pattern(body, "\\b[A-Za-Z]{5}[0-9]{4}[A-Za-Z]\\b", "[REDACTED_PAN]")
+          - replace_pattern(body, "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]")
+          - replace_pattern(body, "[+]?[9][1][- ]?[6-9][0-9]{9}", "[REDACTED_PHONE]")
+          - replace_pattern(body, "[6-9][0-9]{9}", "[REDACTED_PHONE]")
+          - replace_pattern(body, "[A-Za-z]{5}[0-9]{4}[A-Za-z]", "[REDACTED_PAN]")
 
 exporters:
   otlp_http/metrics:
@@ -116,7 +118,7 @@ service:
     # tail_sampling processor before batch.
     traces:
       receivers: [otlp]
-        processors: [transform/pii, tail_sampling, batch]
+      processors: [transform/pii, tail_sampling, batch]
       exporters: [otlp_http/traces]
 
     metrics:

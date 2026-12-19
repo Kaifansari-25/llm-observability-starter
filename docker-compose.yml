@@ -2,6 +2,8 @@ services:
   otel-lgtm:
     image: grafana/otel-lgtm:latest
     mem_limit: 1g
+    environment:
+      ENABLE_LOGS_OTELCOL: "true"
     ports:
       - "3000:3000"
       - "4317:4317"

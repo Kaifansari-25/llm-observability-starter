@@ -1,0 +1,23 @@
+{
+  "servers": {
+    "grafana": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "--add-host=host.docker.internal:host-gateway",
+        "-e",
+        "GRAFANA_URL=http://host.docker.internal:3000",
+        "-e",
+        "GRAFANA_USERNAME=admin",
+        "-e",
+        "GRAFANA_PASSWORD=admin",
+        "mcp/grafana:latest",
+        "-transport",
+        "stdio"
+      ]
+    }
+  }
+}
